@@ -125,9 +125,10 @@ export async function deleteModelProfile(userId, id) {
   if ( !result.affectedRows ) throw new ModelProfileError('模型配置不存在', 404);
 }
 
-export async function resolveModelProfile(userId, id) {
+export async function resolveModelProfile(userId, id, db = pool) {
+  if (!id) throw new ModelProfileError('请先在模型管理中配置自己的 API Key，并选择一个模型');
   if ( typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id) ) throw new ModelProfileError('模型配置 ID 不正确');
-  const [ rows ] = await pool.execute('SELECT * FROM model_profiles WHERE id = ? AND user_id = ?', [ id, String(userId) ]);
+  const [ rows ] = await db.execute('SELECT * FROM model_profiles WHERE id = ? AND user_id = ?', [ id, String(userId) ]);
   const row = rows[ 0 ];
   if ( !row ) throw new ModelProfileError('模型配置不存在', 404);
   validate({

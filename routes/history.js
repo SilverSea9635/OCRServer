@@ -4,6 +4,12 @@ import { getUserConversations, loadConversationHistory, clearConversation, creat
 
 const router = Router();
 
+function parsePositiveInteger(value) {
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return NaN;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : NaN;
+}
+
 // GET /api/history — list user's conversations (paginated)
 router.get('/', authMiddleware, async (req, res) => {
   try {
@@ -30,10 +36,16 @@ router.post('/', authMiddleware, async (req, res) => {
   }
 });
 
-// GET /api/history/:conversationId — get conversation with messages
+// GET /api/history/:conversationId?limit=20&before=<cursor>
 router.get('/:conversationId', authMiddleware, async (req, res) => {
+  const limit = req.query.limit === undefined ? 20 : parsePositiveInteger(req.query.limit);
+  const before = req.query.before === undefined ? undefined : parsePositiveInteger(req.query.before);
+  if (Number.isNaN(limit) || limit > 200 || Number.isNaN(before)) {
+    return res.status(400).json({ error: '消息分页参数无效' });
+  }
+
   try {
-    const result = await loadConversationHistory(req.params.conversationId, req.user.id);
+    const result = await loadConversationHistory(req.params.conversationId, req.user.id, { limit, before });
 
     if (!result) {
       res.status(404).json({ error: '对话不存在' });

@@ -16,7 +16,8 @@ try {
   userId = user.id;
   const first = await createConversation(userId, '临时消息存储验证');
   conversationIds.push(first);
-  const chat = await streamChatViaAgentService({ conversationId: first, userId, message: `请记住偏好 MEMORY_KEY=${key}`, model: 'fixture-a' });
+  const modelConfig = { provider: 'openai-compatible', baseUrl: 'https://example.com/v1', modelName: 'fixture-b', apiKey: 'fixture-only-key' };
+  const chat = await streamChatViaAgentService({ conversationId: first, userId, message: `请记住偏好 MEMORY_KEY=${key}`, modelConfig: { ...modelConfig, modelName: 'fixture-a' } });
   for await (const event of chat.stream) assert.equal(event.type, 'content_block_delta');
   await chat.finalizeMessage();
   const history = await loadConversationHistory(first, userId);
@@ -28,7 +29,7 @@ try {
 
   const second = await createConversation(userId, '临时跨会话记忆验证');
   conversationIds.push(second);
-  const next = await streamChatViaAgentService({ conversationId: second, userId, message: '读取已有偏好', model: 'fixture-b' });
+  const next = await streamChatViaAgentService({ conversationId: second, userId, message: '读取已有偏好', modelConfig });
   let reply = '';
   for await (const event of next.stream) reply += event.delta.text;
   await next.finalizeMessage();
@@ -41,7 +42,7 @@ try {
     globalThis.fetch = (url, options) => String(url).endsWith('/api/chat')
       ? Promise.resolve(new Response('event: delta\ndata: {"text":"不完整回复"}\n\n', { headers: { 'Content-Type': 'text/event-stream' } }))
       : originalFetch(url, options);
-    interrupted = await streamChatViaAgentService({ conversationId: second, userId, message: '流中断测试', model: 'fixture-b' });
+    interrupted = await streamChatViaAgentService({ conversationId: second, userId, message: '流中断测试', modelConfig });
     await assert.rejects(async () => { for await (const event of interrupted.stream) {} }, /服务流已中断/);
   } finally { globalThis.fetch = originalFetch; interrupted?.abort(); }
 
@@ -51,10 +52,10 @@ try {
   const messageId = randomUUID();
   await reserveMessageAttachments(userId, second, messageId, [{ type: 'image', attachmentId: imageId }]);
   const assistantMessageId = randomUUID();
-  const requestBody = JSON.stringify({ conversationId: second, userId: String(userId), message: '截图的文字描述', originalMessage: [{ type: 'image', attachmentId: imageId, source: { type: 'attachment', media_type: 'image/png' } }], messageId, assistantMessageId, model: 'fixture-b' });
+  const requestBody = JSON.stringify({ conversationId: second, userId: String(userId), message: '截图的文字描述', originalMessage: [{ type: 'image', attachmentId: imageId, source: { type: 'attachment', media_type: 'image/png' } }], messageId, assistantMessageId, modelConfig });
   const requestOptions = {
     method: 'POST',
-    headers: (await import('../services/agent_sessions.js')).agentHeaders({ method: 'POST', path: '/api/chat', userId, secret: process.env.INTERNAL_API_TOKEN }),
+    headers: (await import('../services/agent_sessions.js')).agentHeaders({ method: 'POST', path: '/api/chat', userId, secret: process.env.INTERNAL_API_TOKEN, modelConfig }),
     body: requestBody,
   };
   const response = await fetch(`${AGENT_SERVICE_URL}/api/chat`, requestOptions);

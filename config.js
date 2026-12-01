@@ -37,16 +37,13 @@ export const JWT_SECRET = process.env.JWT_SECRET || 'snapui-default-secret-chang
 export const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '2h';
 export const REFRESH_TOKEN_SECRET = process.env.REFRESH_TOKEN_SECRET || 'snapui-refresh-secret-change-me';
 export const REFRESH_TOKEN_EXPIRES_IN = process.env.REFRESH_TOKEN_EXPIRES_IN || '30d';
-export const INITIAL_CREDITS = parseInt(process.env.INITIAL_CREDITS) || 100;
-
+export const REDIS_URL = process.env.REDIS_URL || `redis://127.0.0.1:6379`
 // ─── AI / Chat ───
 export const MIMO_KEY = process.env.MIMO_KEY;
 export const MIMO_PREFIX = process.env.MIMO_PREFIX;
 export const MIMO_MODEL = process.env.MIMO_MODEL || 'mimo-v2.5';
-export const DEFAULT_MAX_TOKENS = parseInt(process.env.DEFAULT_MAX_TOKENS) || 4096;
 
 // ─── Agent Service (Python 工程) ───
-// /api/chat 由 Python 执行共享图并持久化 PostgreSQL 消息，本服务转发 SSE。
 // 默认开启；关闭时停止聊天，不再使用缺少新消息存储的 MiMo 直连生成。
 export const AGENT_SERVICE_URL = process.env.AGENT_SERVICE_URL || 'http://127.0.0.1:8001';
 export const AGENT_SERVICE_ENABLED = (process.env.AGENT_SERVICE_ENABLED || 'true') === 'true';

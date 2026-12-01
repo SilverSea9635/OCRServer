@@ -10,7 +10,8 @@ export class AgentServiceError extends Error {
 
 export class AgentSessionCleanupError extends AgentServiceError {}
 
-export function agentHeaders({ method, path, userId, secret }) {
+export function agentHeaders({ method, path, userId, secret, modelConfig }) {
+  if (modelConfig && !secret) throw new AgentServiceError();
   const headers = { 'Content-Type': 'application/json' };
   if (secret) {
     const timestamp = String(Math.floor(Date.now() / 1000));
@@ -18,6 +19,11 @@ export function agentHeaders({ method, path, userId, secret }) {
     headers['X-Internal-Timestamp'] = timestamp;
     headers['X-Internal-Signature'] = createHmac('sha256', secret)
       .update(`${userId}.${timestamp}.${method}.${decodeURIComponent(path)}`).digest('hex');
+    if (modelConfig) {
+      headers['X-Model-Config-Signature'] = createHmac('sha256', secret)
+        .update([String(userId), timestamp, modelConfig.baseUrl, modelConfig.modelName, modelConfig.apiKey].join('\n'))
+        .digest('hex');
+    }
   }
   return headers;
 }

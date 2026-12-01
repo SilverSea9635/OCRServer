@@ -176,8 +176,8 @@ export async function deleteUnusedAttachment(userId, id) {
     await connection.beginTransaction();
     const [ [ row ] ] = await connection.execute('SELECT * FROM image_attachments WHERE id=? AND user_id=? FOR UPDATE', [ id, userId ]);
     if ( !row ) throw new AttachmentError('附件不存在', 404);
-    const [ [ { count } ] ] = await connection.execute('SELECT COUNT(*) AS count FROM message_image_attachments WHERE attachment_id=?', [ id ]);
-    if ( count ) throw new AttachmentError('截图已被历史消息引用，不能删除', 409);
+    const [ [ { count } ] ] = await connection.execute('SELECT ((SELECT COUNT(*) FROM message_image_attachments WHERE attachment_id=?) + (SELECT COUNT(*) FROM design_image_refs WHERE attachment_id=?)) AS count', [ id, id ]);
+    if ( count ) throw new AttachmentError('截图已被历史消息或设计项目引用，不能删除', 409);
     key = row.storage_key;
     await connection.execute('UPDATE image_attachments SET state=? WHERE id=?', [ 'deleting', id ]);
     await connection.commit();
@@ -197,7 +197,7 @@ export async function deleteUnusedAttachment(userId, id) {
 
 export async function cleanupUnusedAttachments({ ageHours = 24 } = {}) {
   await reconcilePendingMessageAttachments();
-  const [ rows ] = await pool.query("SELECT id,user_id FROM image_attachments a WHERE (state='deleting' OR created_at < DATE_SUB(NOW(), INTERVAL ? HOUR)) AND NOT EXISTS (SELECT 1 FROM message_image_attachments m WHERE m.attachment_id=a.id) LIMIT 100", [ ageHours ]);
+  const [ rows ] = await pool.query("SELECT id,user_id FROM image_attachments a WHERE (state='deleting' OR created_at < DATE_SUB(NOW(), INTERVAL ? HOUR)) AND NOT EXISTS (SELECT 1 FROM message_image_attachments m WHERE m.attachment_id=a.id) AND NOT EXISTS (SELECT 1 FROM design_image_refs d WHERE d.attachment_id=a.id) LIMIT 100", [ ageHours ]);
   let deleted = 0;
   for ( const row of rows ) {
     try {

@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import jwt from 'jsonwebtoken';
+import { publishedSnapshot } from '../services/designs.js';
+import { DesignError } from '../services/designGraph.js';
 import { JWT_SECRET } from '../config.js';
 import { authMiddleware } from '../middleware/auth.js';
 import {
@@ -43,7 +45,7 @@ function parsePage(query) {
 }
 
 function handleError(res, error, fallback) {
-  if (error instanceof WorkError) {
+  if (error instanceof WorkError || error instanceof DesignError) {
     res.status(error.statusCode).json({ error: error.message });
     return;
   }
@@ -82,15 +84,19 @@ router.get('/', optionalAuthMiddleware, async (req, res) => {
 // POST /api/works — 创建作品（手动发布）
 router.post('/', authMiddleware, async (req, res) => {
   try {
-    const { title, description, sourceCode, tags, isPublic, sourceWorkId } = req.body ?? {};
+    const { title, description, sourceCode, tags, isPublic, sourceWorkId, projectId, versionId } = req.body ?? {};
+    const isDesign = projectId !== undefined || versionId !== undefined;
+    const snapshot = isDesign ? await publishedSnapshot(projectId,req.user.id,versionId) : null;
     // sourceWorkId 只能指向"当前用户看得见的作品"，由服务层做可见性校验
     const work = await createWork(req.user.id, {
       title,
       description,
-      sourceCode,
+      sourceCode: isDesign ? undefined : sourceCode,
+      designVersionId: isDesign ? versionId : null,
+      designSnapshot: snapshot?.manifest,
       tags,
       isPublic,
-      sourceWorkId,
+      sourceWorkId: isDesign ? snapshot.sourceWorkId : sourceWorkId,
     });
     res.status(201).json({ work });
   } catch (error) {
@@ -150,6 +156,7 @@ router.patch('/:id', authMiddleware, async (req, res) => {
       return;
     }
 
+    if (existing.kind === 'design' && sourceCode !== undefined) throw new WorkError(400, '设计作品使用已采用的版本快照');
     const work = await updateWork(req.params.id, req.user.id, { title, description, tags, isPublic, sourceCode });
     res.json({ work });
   } catch (error) {

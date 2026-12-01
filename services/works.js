@@ -67,6 +67,8 @@ function mapWork(row) {
     title: row.title,
     description: row.description || '',
     sourceCode: row.source_code,
+    kind: row.design_version_id ? 'design' : 'code',
+    ...(row.design_version_id ? {versionId: row.design_version_id, manifest: typeof row.design_snapshot === 'string' ? JSON.parse(row.design_snapshot) : row.design_snapshot} : {}),
     tags: toTags(row.tags),
     isPublic: Boolean(row.is_public),
     previewImage: row.preview_image || null,
@@ -98,7 +100,7 @@ function mapWork(row) {
 /** 列表与详情共用的投影：统计与作者信息都在 SQL 里算完，避免 N+1 */
 const WORK_COLUMNS = `
   w.id, w.user_id, w.title, w.description, w.source_code, w.preview_image, w.tags,
-  w.is_public, w.source_work_id, w.created_at, w.updated_at,
+  w.is_public, w.source_work_id, w.created_at, w.updated_at, w.design_version_id, w.design_snapshot,
   u.nickname AS author_nickname, u.avatar AS author_avatar,
   (SELECT COUNT(*) FROM work_favorites f WHERE f.work_id = w.id) AS favorite_count,
   (SELECT COUNT(*) FROM work_references r WHERE r.source_work_id = w.id) AS reference_count,
@@ -161,8 +163,8 @@ export async function listWorks({ viewerId = null, scope = 'public', sort = 'lat
     where.push('w.user_id = ?');
     params.push(viewer);
   } else if (scope === 'favorites') {
-    where.push('EXISTS(SELECT 1 FROM work_favorites fv WHERE fv.work_id = w.id AND fv.user_id = ?)');
-    params.push(viewer);
+    where.push('(w.is_public=1 OR w.user_id=?) AND EXISTS(SELECT 1 FROM work_favorites fv WHERE fv.work_id = w.id AND fv.user_id = ?)');
+    params.push(viewer,viewer);
   } else {
     where.push('w.is_public = 1');
   }
@@ -292,9 +294,11 @@ export async function createWork(userId, {
   previewImage = null,
   sourceWorkId = null,
   prompt = '',
+  designVersionId = null,
+  designSnapshot = null,
 } = {}) {
   const code = typeof sourceCode === 'string' ? sourceCode.trim() : '';
-  if (!code) throw new WorkError(400, '作品源码不能为空');
+  if (!code && !designSnapshot) throw new WorkError(400, '作品源码不能为空');
 
   const sourceId = Number.isInteger(Number(sourceWorkId)) && Number(sourceWorkId) > 0 ? Number(sourceWorkId) : null;
   let source = null;
@@ -303,7 +307,7 @@ export async function createWork(userId, {
   }
 
   const digest = digestOf(code);
-  const existingId = await findExistingWork(userId, sourceId, digest);
+  const existingId = designSnapshot ? null : await findExistingWork(userId, sourceId, digest);
   if (existingId) {
     await pool.execute('UPDATE works SET updated_at = CURRENT_TIMESTAMP WHERE id = ?', [existingId]);
     if (sourceId) {
@@ -318,8 +322,8 @@ export async function createWork(userId, {
   const [result] = await pool.execute(
     `INSERT INTO works
        (user_id, title, description, source_code, preview_image, tags, is_public,
-        source_work_id, origin_user_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        source_work_id, origin_user_id, design_version_id, design_snapshot)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       userId,
       finalTitle,
@@ -330,6 +334,8 @@ export async function createWork(userId, {
       isPublic === false || isPublic === 0 ? 0 : 1,
       sourceId,
       source ? Number(source.user_id) : null,
+      designVersionId,
+      designSnapshot ? JSON.stringify(designSnapshot) : null,
     ],
   );
 

@@ -1,6 +1,6 @@
 import { materializeImages, enrichImageHistory, ownedAttachment, reserveMessageAttachments, confirmMessageAttachments } from './attachments.js';
 import { buildChatContext } from './chatPrompts.js';
-import { createHmac, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { Anthropic } from '@anthropic-ai/sdk';
 import {
   MIMO_KEY,
@@ -11,7 +11,7 @@ import {
   pool,
 } from '../config.js';
 import { toStorableContent } from './message_storage.js';
-import { clearRemoteAgentSession, getRemoteMessages } from './agent_sessions.js';
+import { agentHeaders, clearRemoteAgentSession, getRemoteMessages } from './agent_sessions.js';
 
 if (!MIMO_KEY) {
   throw new Error('Missing MIMO_KEY in .env.development');
@@ -163,7 +163,7 @@ function deriveTitleFromMessage(message) {
   return (textPart?.text || '图片消息').slice(0, 50);
 }
 
-async function describeImageWithMiMo(message, userId, refreshImageDescription = false) {
+export async function describeImageWithMiMo(message, userId, refreshImageDescription = false) {
   const imageId = message.find(block => block.type === 'image')?.attachmentId;
   const attachment = imageId ? await ownedAttachment(userId, imageId) : null;
   if (!refreshImageDescription && attachment?.vision_description && attachment.vision_model === AGENT_VISION_MODEL) return attachment.vision_description;
@@ -201,9 +201,8 @@ export async function streamChatViaAgentService({
   message,
   mode = 'new',
   reference = null,
-  model,
-  maxTokens,
 }) {
+  if (!modelConfig) throw new Error('生成需要个人模型配置');
   if (!AGENT_SERVICE_ENABLED) throw Object.assign(new Error('消息存储已迁移，请启用 Agent 服务'), { statusCode: 503 });
   const resolvedConversationId = resolveConversationId(conversationId);
   const messageId = randomUUID();
@@ -230,18 +229,11 @@ export async function streamChatViaAgentService({
 
 
 
-    // 3. 转发到 Python Agent 服务（maxTokens 由 Python 内部处理，此处透传保留兼容）
+    // 3. 转发到 Python Agent 服务。
     const controller = new AbortController();
-    const internalHeaders = { 'Content-Type': 'application/json' };
-    const secret = process.env.INTERNAL_API_TOKEN;
-    if (modelConfig && !secret) throw new Error('自定义模型需要配置内部调用签名');
-    if (secret) {
-      const timestamp = String(Math.floor(Date.now() / 1000));
-      internalHeaders['X-User-Id'] = String(userId);
-      internalHeaders['X-Internal-Timestamp'] = timestamp;
-      internalHeaders['X-Internal-Signature'] = createHmac('sha256', secret).update(`${userId}.${timestamp}.POST./api/chat`).digest('hex');
-      if (modelConfig) internalHeaders['X-Model-Config-Signature'] = createHmac('sha256', secret).update([String(userId), timestamp, modelConfig.baseUrl, modelConfig.modelName, modelConfig.apiKey].join('\n')).digest('hex');
-    }
+    const internalHeaders = agentHeaders({
+      method: 'POST', path: '/api/chat', userId, secret: process.env.INTERNAL_API_TOKEN, modelConfig,
+    });
     const response = await fetch(`${AGENT_SERVICE_URL}/api/chat`, {
       method: 'POST',
       headers: internalHeaders,
@@ -252,8 +244,7 @@ export async function streamChatViaAgentService({
         originalMessage: typeof message === 'string' ? message : JSON.parse(toStorableContent(message)),
         messageId, assistantMessageId,
         system: context.system,
-        model: model || undefined,
-        modelConfig: modelConfig || undefined,
+        modelConfig,
         // 历史正文与检查点由 Python 恢复，不再往返传递整段历史。
       }),
       signal: controller.signal,
@@ -268,7 +259,7 @@ export async function streamChatViaAgentService({
     let fullText = '';
     let closed = false;
     let finalStopReason = 'stop';
-    let finalModel = model || 'deepseek-flash';
+    let finalModel = modelConfig.modelName;
     let attachmentsConfirmed = false;
     let receivedDone = false;
     let finalUsage = null;
@@ -423,7 +414,7 @@ export async function clearConversation(conversationId, userId) {
   }
 }
 
-export async function loadConversationHistory(conversationId, userId) {
+export async function loadConversationHistory(conversationId, userId, { limit = 20, before } = {}) {
   // Verify user owns this conversation
   const [convRows] = await pool.execute(
     'SELECT conversation_id, title, created_at FROM conversations WHERE conversation_id = ? AND user_id = ?',
@@ -434,21 +425,15 @@ export async function loadConversationHistory(conversationId, userId) {
     return null;
   }
 
-  // 对旧前端保持完整 messages 数组；内部使用游标分页，避免数据库 OFFSET 扫描。
-  const rows = [];
-  let before;
-  do {
-    const page = await getRemoteMessages({ ...agentOptions(userId, conversationId), limit: 200, before });
-    rows.unshift(...page.messages);
-    before = page.nextCursor;
-  } while (before);
-  const messages = await enrichImageHistory(rows, userId);
+  const page = await getRemoteMessages({ ...agentOptions(userId, conversationId), limit, before });
+  const messages = await enrichImageHistory(page.messages, userId);
 
   return {
     conversationId: convRows[0].conversation_id,
     title: convRows[0].title,
     createdAt: convRows[0].created_at,
     messages,
+    nextCursor: page.nextCursor ?? null,
   };
 }
 

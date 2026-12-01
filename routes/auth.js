@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import { pool, INITIAL_CREDITS } from '../config.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { pool } from '../config.js';
 import { signToken, signRefreshToken, verifyRefreshToken, authMiddleware } from '../middleware/auth.js';
 
 import { createAvatarService } from '../services/avatars.js';
@@ -12,7 +13,7 @@ const avatars = createAvatarService();
 router.post('/avatar', authMiddleware, async (req, res) => {
   try {
     await avatars.upload(req.user.id, req.body);
-    const [[user]] = await pool.execute('SELECT id, email, nickname, avatar, credits, created_at FROM users WHERE id=?', [req.user.id]);
+    const [[user]] = await pool.execute('SELECT id, email, nickname, avatar, created_at FROM users WHERE id=?', [req.user.id]);
     res.json(user);
   } catch (error) {
     if (!(error instanceof AttachmentError)) console.error('头像上传失败', error);
@@ -57,24 +58,17 @@ router.post('/register', async (req, res) => {
   }
 
   const hashedPassword = await bcrypt.hash(password, 10);
-  const initialCredits = INITIAL_CREDITS;
 
   const [result] = await pool.execute(
-    'INSERT INTO users (email, password, nickname, credits) VALUES (?, ?, ?, ?)',
-    [email, hashedPassword, nickname, initialCredits]
+    'INSERT INTO users (email, password, nickname) VALUES (?, ?, ?)',
+    [email, hashedPassword, nickname]
   );
 
   const [rows] = await pool.execute(
-    'SELECT id, email, nickname, credits, created_at FROM users WHERE id = ?',
+    'SELECT id, email, nickname, created_at FROM users WHERE id = ?',
     [result.insertId]
   );
   const user = rows[0];
-
-  // Record initial credits transaction
-  await pool.execute(
-    'INSERT INTO credit_transactions (user_id, type, amount, balance, description) VALUES (?, ?, ?, ?, ?)',
-    [user.id, 'gift', initialCredits, initialCredits, '新用户注册赠送']
-  );
 
   const token = signToken(user);
   const refreshToken = signRefreshToken(user);
@@ -91,7 +85,7 @@ router.post('/login', async (req, res) => {
     return;
   }
 
-  const [rows] = await pool.execute('SELECT * FROM users WHERE email = ?', [email]);
+  const [rows] = await pool.execute('SELECT id, email, nickname, avatar, created_at, password FROM users WHERE email = ?', [email]);
   const user = rows[0];
   if (!user) {
     res.status(401).json({ error: '该邮箱暂未注册，请注册后再使用' });
@@ -104,9 +98,26 @@ router.post('/login', async (req, res) => {
     return;
   }
 
-  const token = signToken(user);
-  const refreshToken = signRefreshToken(user);
+  // 将登陆信息存入redis
+  const sid = randomUUID();
+  const token = signToken(user, sid);
+  const refreshToken = signRefreshToken(user, sid);
+  const {exp} = verifyRefreshToken(refreshToken)
+  const session = {
+    userid: user.id,
+    refreshToken: createHash('sha256').update(refreshToken).digest('hex'),
+  }
+  try {
+    await req.app.locals.redis.set(
+      `auth:session:${sid}`,
+      JSON.stringify(session),
+      { expiration: { type: 'EXAT', value: exp } },
+    );
+  } catch {
+    return res.status(503).json({ error: '登录服务暂时不可用' });
+  }
   const { password: _, ...safeUser } = user;
+
 
   res.json({ token, refreshToken, user: safeUser });
 });
@@ -114,7 +125,7 @@ router.post('/login', async (req, res) => {
 // GET /api/auth/me
 router.get('/me', authMiddleware, async (req, res) => {
   const [rows] = await pool.execute(
-    'SELECT id, email, nickname, avatar, credits, created_at FROM users WHERE id = ?',
+    'SELECT id, email, nickname, avatar, created_at FROM users WHERE id = ?',
     [req.user.id]
   );
 
@@ -184,7 +195,7 @@ router.put('/profile', authMiddleware, async (req, res) => {
   }
 
   const [rows] = await pool.execute(
-    'SELECT id, email, nickname, avatar, credits, created_at FROM users WHERE id = ?',
+    'SELECT id, email, nickname, avatar, created_at FROM users WHERE id = ?',
     [req.user.id]
   );
   res.json(rows[0]);
@@ -209,7 +220,7 @@ router.post('/refresh', async (req, res) => {
 
   // Verify user still exists
   const [rows] = await pool.execute(
-    'SELECT id, email, nickname, credits FROM users WHERE id = ?',
+    'SELECT id, email, nickname FROM users WHERE id = ?',
     [payload.id]
   );
 

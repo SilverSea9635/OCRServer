@@ -2,13 +2,12 @@ import { AttachmentError, messageWithAttachment, uploadAttachment, ownedAttachme
 import { ModelProfileError, resolveModelProfile } from '../services/modelProfiles.js';
 import { Router } from 'express';
 import {
-  streamChatMessage,
   streamChatViaAgentService,
   clearConversation,
   assertConversationAccess,
   ConversationAccessError,
 } from '../services/chat.js';
-import { DEFAULT_MAX_TOKENS, AGENT_SERVICE_ENABLED } from '../config.js';
+import { AGENT_SERVICE_ENABLED } from '../config.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { createWorkFromChat, getWorkById } from '../services/works.js';
 import { ChatPromptError, validateChatInput } from '../services/chatPrompts.js';
@@ -57,11 +56,23 @@ router.post('/', authMiddleware, async (req, res) => {
     attachmentId,
     refreshImageDescription,
     mode,
-    model,
     modelProfileId,
     referenceWorkId,
   } = req.body ?? {};
-  const maxTokens = DEFAULT_MAX_TOKENS;
+  let modelConfig;
+  try {
+    if (req.body?.modelConfig) throw new ModelProfileError('请保存模型配置后使用 modelProfileId');
+    if (!AGENT_SERVICE_ENABLED) throw new ModelProfileError('生成服务暂不可用', 503);
+    modelConfig = await resolveModelProfile(req.user.id, modelProfileId);
+  } catch (error) {
+    const status = error instanceof ModelProfileError ? error.status : 500;
+    res.status(status).json({
+      type: 'model_profile_error',
+      error: error instanceof ModelProfileError ? error.message : '无法加载模型配置',
+    });
+    return;
+  }
+
   let reference = null;
   let message;
   try {
@@ -89,18 +100,6 @@ router.post('/', authMiddleware, async (req, res) => {
     return;
   }
   const normalizedReferenceWorkId = reference?.id ?? null;
-
-  let modelConfig;
-  try {
-    if (req.body?.modelConfig) throw new ModelProfileError('请保存模型配置后使用 modelProfileId');
-    if (modelProfileId) {
-      if (!AGENT_SERVICE_ENABLED) throw new ModelProfileError('自定义模型需要启用 Agent 服务', 503);
-      modelConfig = await resolveModelProfile(req.user.id, modelProfileId);
-    }
-  } catch (error) {
-    res.status(error instanceof ModelProfileError ? error.status : 500).json({ error: error instanceof ModelProfileError ? error.message : '无法加载模型配置' });
-    return;
-  }
 
   try {
     await assertConversationAccess(conversationId, req.user.id);
@@ -147,15 +146,10 @@ router.post('/', authMiddleware, async (req, res) => {
       mode: reference ? 'adjust' : mode || 'new',
       refreshImageDescription: refreshImageDescription === true,
       reference,
-      model: modelConfig?.modelName || model,
       modelConfig,
-      maxTokens,
     };
 
-    // 共享 Agent 负责生成与消息持久化；兼容导出也使用同一链路。
-    chatTurn = AGENT_SERVICE_ENABLED
-      ? await streamChatViaAgentService(chatOptions)
-      : await streamChatMessage(chatOptions);
+    chatTurn = await streamChatViaAgentService(chatOptions);
 
     sendEvent('start', { conversationId: chatTurn.resolvedConversationId });
 
