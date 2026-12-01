@@ -19,7 +19,7 @@ fi
 export CI=true GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=yes'
 
-for command in git node pnpm pm2 curl flock; do
+for command in git node pnpm pm2 curl flock timeout; do
   command -v "$command" >/dev/null || fail "Missing $command. Install it for the SSH user; set ECS_NODE_BIN if needed."
 done
 [[ "$(node -p 'process.versions.node.split(".")[0]')" == "$node_major" ]] || fail "Install Node.js $node_major on ECS to match CI."
@@ -51,6 +51,9 @@ git merge --ff-only "$deploy_sha"
 pnpm install --prod --frozen-lockfile
 node --input-type=module -e 'await import("sharp");'
 
+# server.js 在 Redis 连接成功后才监听 HTTP。先用同一生产配置检查连接。
+NODE_ENV=production timeout 15s node scripts/check_redis.js || fail 'Redis startup check failed or timed out before PM2 restart. Check REDIS_URL in .env.production and connectivity from ECS.'
+
 health_url=$(node --input-type=module <<'NODE'
 import dotenv from 'dotenv';
 dotenv.config({ path: '.env.production', quiet: true });
@@ -67,12 +70,21 @@ NODE
 pm2 startOrRestart ecosystem.config.cjs --env production --update-env
 sleep 2
 for attempt in {1..12}; do
-  if curl --fail --silent --show-error --connect-timeout 3 --max-time 5 "$health_url" \
-    | node --input-type=module -e '
-      let text = "";
-      for await (const chunk of process.stdin) text += chunk;
-      if (JSON.parse(text).name !== "ocr-server") process.exit(1);
-    '; then
+  if body=$(curl --fail --silent --show-error --connect-timeout 3 --max-time 5 "$health_url") &&
+    node -e '
+      const expected = require("./package.json").name;
+      let health;
+      try {
+        health = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+      } catch {
+        console.error("Health endpoint returned invalid JSON.");
+        process.exit(1);
+      }
+      if (health?.name !== expected) {
+        console.error("Health endpoint did not identify as " + expected + ".");
+        process.exit(1);
+      }
+    ' <<< "$body"; then
     # 同时确认目标 PM2 进程在运行，避免把其他占用端口的服务当作部署成功。
     if pm2 jlist | node --input-type=module -e '
       let text = "";

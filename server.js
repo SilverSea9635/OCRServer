@@ -8,6 +8,7 @@ import worksRoutes from './routes/works.js';
 import { cleanupUnusedAttachments } from './services/attachments.js';
 import attachmentsRoutes from './routes/attachments.js';
 import express from 'express';
+import manifest from './package.json' with { type: 'json' };
 import designsRouter from './routes/designs.js';
 import { processQueue } from './services/designs.js';
 import { createClient } from 'redis'
@@ -58,7 +59,7 @@ app.use('/api/attachments', attachmentsRoutes);
 // ─── Health Check ───
 app.get('/', (_req, res) => {
   res.json({
-    name: 'snapui-server',
+    name: manifest.name,
     chatEndpoint: '/api/chat',
     authEndpoints: {
       register: 'POST /api/auth/register',
